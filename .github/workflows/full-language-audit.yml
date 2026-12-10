@@ -1,0 +1,210 @@
+name: Full Bulgarian language audit
+on:
+  push:
+    branches: [main, 'feature/e107-*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: bg
+      - uses: actions/checkout@v4
+        with:
+          repository: e107inc/e107
+          ref: v2.3.14
+          path: upstream
+      - uses: actions/checkout@v4
+        with:
+          repository: e107inc/e107
+          ref: v2.3.13
+          path: previous
+      - name: Audit PHP constants and resources
+        shell: bash
+        run: |
+          php -v
+          git -C upstream rev-parse HEAD
+          git -C previous rev-parse HEAD
+          git -C bg rev-parse HEAD
+          cat > /tmp/scan.php <<'PHP'
+          <?php
+          $files=json_decode(stream_get_contents(STDIN),true);
+          $out=[];
+          foreach($files as $p){
+              $s=file_get_contents($p);
+              $ts=array_values(array_filter(token_get_all($s),function($t){return !is_array($t)||!in_array($t[0],[T_WHITESPACE,T_COMMENT,T_DOC_COMMENT],true);}));
+              $defs=[];
+              for($i=0;$i<count($ts)-4;$i++){
+                  $t=$ts[$i];
+                  if(!is_array($t)||$t[0]!==T_STRING||strtolower($t[1])!=='define'||$ts[$i+1]!=='(')continue;
+                  $k=$ts[$i+2];
+                  if(!is_array($k)||$k[0]!==T_CONSTANT_ENCAPSED_STRING||$ts[$i+3]!==',')continue;
+                  $key=substr($k[1],1,-1);
+                  $parts=[];$depth=0;
+                  for($j=$i+4;$j<count($ts);$j++){
+                      $v=$ts[$j];
+                      if($depth===0&&($v===')'||$v===','))break;
+                      if(in_array($v,['(','[','{'],true))$depth++;
+                      if(in_array($v,[')',']','}'],true))$depth--;
+                      $parts[]=is_array($v)?[$v[0]===T_CONSTANT_ENCAPSED_STRING?'literal':'other',$v[1]]:['symbol',$v];
+                  }
+                  $defs[$key][]=[$k[2],$parts];
+              }
+              $out[$p]=$defs;
+          }
+          echo json_encode($out,JSON_INVALID_UTF8_SUBSTITUTE|JSON_THROW_ON_ERROR);
+          PHP
+          cat > /tmp/audit.py <<'PY'
+          import pathlib as P, re, json, subprocess as S, collections as C
+          roots=['e107_languages','e107_plugins','e107_themes','e107_docs']
+          def inventory(root,lang):
+              out={}
+              for sub in roots:
+                  for f in (P.Path(root)/sub).rglob('*'):
+                      if not f.is_file(): continue
+                      p=f.relative_to(root).as_posix()
+                      if not re.search(r'(^|/)'+lang+r'([/_.]|$)',p): continue
+                      if not re.match(r'^(e107_languages/[^/]+/|e107_plugins/[^/]+/languages/|e107_themes/[^/]+/languages/|e107_docs/help/[^/]+/)',p): continue
+                      out[p.replace(lang,'English')]=str(f)
+              return out
+          en=inventory('upstream','English'); old=inventory('previous','English'); bg=inventory('bg','Bulgarian')
+          php=sorted(p for p in en if p.endswith('.php'))
+          inputs=[d[p] for d in (en,old,bg) for p in php if p in d]
+          data=json.loads(S.check_output(['php','-d','short_open_tag=1','/tmp/scan.php'],input=json.dumps(inputs).encode()))
+          def scan(d,p): return data.get(d.get(p,''),{}) or {}
+          def val(parts):
+              # Only static literal and concatenation expressions, never evaluate source code.
+              if not parts or any(x[0]!='literal' if i%2==0 else x!=['symbol','.'] for i,x in enumerate(parts)): return None
+              out=''
+              for _,s in parts[::2]:
+                  q=s[0]; s=s[1:-1]
+                  if q=="'": s=re.sub(r"\\(['\\])",r'\1',s)
+                  else:
+                      s=re.sub(r'\\(["\\$nrt])',lambda m:{'n':'\n','r':'\r','t':'\t'}.get(m[1],m[1]),s)
+                  out+=s
+              return out
+          def norm(s): return re.sub(r'\s+',' ',s).strip()
+          def sig(s):
+              # Shortcodes, numeric/named placeholders, printf format and HTML/BBCode tags.
+              return {
+                'brace':C.Counter(re.findall(r'\{[A-Za-z0-9_][^{}\r\n]*\}',s)),
+                'square':C.Counter(re.findall(r'\[(?:[A-Za-z0-9_]+|/[A-Za-z0-9_]+)(?:=[^\]\r\n]+)?\]',s)),
+                'printf':C.Counter(re.findall(r'(?<!%)%(?:\d+\$)?[-+0# ]*\d*(?:\.\d+)?[bcdeEfFgGosuxX]',s)),
+                'html':C.Counter(x.lower() for x in re.findall(r'</?[A-Za-z][A-Za-z0-9:-]*(?=[\s/>])',s))
+              }
+          # Reviewed against the consumers in the upstream v2.3.14 tag:
+          # these bracketed strings are link labels (str_replace on brackets)
+          # or literal display text (forum legend), not fixed shortcodes.
+          localized_labels={
+              'LANG_LAN_154':('[here]','[тук]'),
+              'PRFLAN_154a':('[here]','[тук]'),
+              'LAN_CONTACT_16':('[registered]','[регистриран]'),
+              'LAN_LOGIN_22':('[here]','[тук]'),
+              'LAN_MEMBERS_3':('[register]','[регистрирайте]'),
+              'LAN_SIGNUP_13':('[here]','[тук]'),
+              'CHATBOX_L3':('[here]','[тук]'),
+              'CHATBOX_L3b':('[here]','[тук]'),
+              'LAN_DL_NT_04':('[here]','[тук]'),
+              'LAN_FAQS_014':('[register]','[регистрирайте се]'),
+              'LAN_FORUM_1010':('[popular]','[популярна]'),
+              'GSLAN_52':('[preferences]','[настройките]'),
+              'LAN_ONLINE_TRACKING_MESSAGE':('[here]','[тук]'),
+          }
+          # These two values are concatenated or processed by str_replace,
+          # not sprintf; preserve exactly one literal percent sign.
+          literal_percent={'CORE_LAN13','LAN_PM_13'}
+          stats=C.Counter(); issues=C.defaultdict(list); byfile=[]
+          for p in php:
+              E,O,B=scan(en,p),scan(old,p),scan(bg,p)
+              stats['en_keys']+=len(E);stats['bg_keys']+=len(B);stats['previous_keys']+=len(O)
+              if not E: issues['no_define_files'].append([p, len(P.Path(en[p]).read_bytes()), len(P.Path(bg[p]).read_bytes()) if p in bg else 0])
+              missing=sorted(E.keys()-B.keys());extra=sorted(B.keys()-E.keys())
+              if missing or extra: byfile.append({'file':p,'missing':len(missing),'extra':len(extra)})
+              for k in missing:
+                  issues['missing_new' if k not in O else 'missing_legacy'].append([p,k])
+              for k in extra:
+                  issues['extra_removed' if k in O else 'extra_legacy'].append([p,k])
+              for k,items in B.items():
+                  if len(items)>1: issues['duplicate_bg'].append([p,k,[i[0] for i in items],len(E.get(k,[]))])
+              for k,items in E.items():
+                  if len(items)>1: issues['duplicate_en'].append([p,k,[i[0] for i in items]])
+              for k in sorted(E.keys()&B.keys()):
+                  a=val(E[k][0][1]); b=val(B[k][0][1]); o=val(O[k][0][1]) if k in O else None
+                  if a is None or b is None:
+                      issues['complex'].append([p,k,E[k][0][1],B[k][0][1]]);continue
+                  if not b.strip() and a.strip():issues['empty'].append([p,k,a])
+                  if re.search(r'[A-Za-z]{4,}(?:\s+[A-Za-z]{3,}){2,}',b) and re.search(r'[\u0400-\u04ff]',b): issues['mixed_text_candidates'].append([p,k,b])
+                  if o is not None and norm(o)!=norm(a):issues['changed_upstream'].append([p,k,o,a,b])
+                  if norm(a)==norm(b) and re.search(r'[A-Za-z]{2}',a):
+                      issues['identical'].append([p,k,a])
+                  elif not re.search(r'[\u0400-\u04ff]',b) and re.search(r'[A-Za-z]{3}',b):
+                      issues['no_cyrillic'].append([p,k,b])
+                  A,Z=sig(a),sig(b)
+                  if k in localized_labels:
+                      original,translated=localized_labels[k]
+                      if a.count(original)==1 and b.count(translated)==1 and original not in b:
+                          Z['square'][original]+=1
+                          issues['reviewed_localized_label'].append([p,k,original,translated])
+                      else:
+                          issues['reviewed_label_mismatch'].append([p,k,original,translated,a,b])
+                  if k in literal_percent:
+                      if a.count('%')==b.count('%')==1:
+                          A['printf'].clear(); Z['printf'].clear()
+                          issues['reviewed_literal_percent'].append([p,k])
+                      else:
+                          issues['literal_percent_mismatch'].append([p,k,a,b])
+                  for kind in A:
+                      if A[kind]!=Z[kind]:
+                          issues['marker_'+kind].append([p,k,dict(A[kind]),dict(Z[kind]),a,b])
+              # Check actual syntax, short tags enabled; also require UTF-8.
+              if p in bg:
+                  path=bg[p]
+                  content=P.Path(path).read_bytes()
+                  try:content.decode('utf-8')
+                  except UnicodeDecodeError:issues['encoding'].append([p])
+                  if content.startswith(b'\xef\xbb\xbf'):issues['bom'].append([p])
+                  for mode in ('0','1'):
+                      r=S.run(['php','-d','short_open_tag='+mode,'-l',path],capture_output=True,text=True)
+                      if r.returncode:issues['lint'].append([p,mode,r.stdout+r.stderr])
+                  stats['lint_files']+=1
+          docs=[]
+          for p in sorted(en):
+              if not p.startswith('e107_docs/'):continue
+              def qa(d):
+                  s=P.Path(d[p]).read_text(encoding='utf-8-sig')
+                  return [len(re.findall(r'^'+x+r'>',s,re.M)) for x in ('Q','A')]
+              docs.append([p,qa(en),qa(bg)] if p in bg else [p,qa(en),None])
+          xml=P.Path('bg/e107_languages/Bulgarian/Bulgarian.xml')
+          import xml.etree.ElementTree as ET
+          descriptor=ET.parse(xml).getroot().attrib
+          summary={'inventory':{'english':len(en),'bulgarian':len(bg),'php':len(php),'missing':sorted(en.keys()-bg.keys()),'extra':sorted(bg.keys()-en.keys())},'stats':dict(stats),'issues':{k:len(v) for k,v in sorted(issues.items())},'descriptor':descriptor,'docs_mismatch':[d for d in docs if d[1]!=d[2]],'byfile':byfile}
+          P.Path('audit-output').mkdir(exist_ok=True)
+          P.Path('audit-output/report.json').write_text(json.dumps({'summary':summary,'issues':issues,'docs':docs},ensure_ascii=False,indent=2))
+          print('AUDIT_SUMMARY '+json.dumps(summary,ensure_ascii=False))
+          for k,v in sorted(issues.items()):
+              limit=30 if k in ('identical','mixed_text_candidates','complex','no_define_files') else 200
+              for item in v[:limit]:print('AUDIT_'+k+' '+json.dumps(item,ensure_ascii=False))
+          PY
+          python3 /tmp/audit.py
+          python3 - <<'PY'
+          import json, sys
+          s=json.load(open('audit-output/report.json'))['summary']; i=s['issues']
+          expected_extra=['e107_languages/English/English.xml']
+          failures=[k for k in ('missing_new','missing_legacy','extra_removed','extra_legacy','duplicate_bg','lint','encoding','bom','empty','marker_brace','marker_html','marker_square','marker_printf','reviewed_label_mismatch','literal_percent_mismatch') if i.get(k,0)]
+          if s['inventory']['missing'] or s['inventory']['extra']!=expected_extra: failures.append('inventory')
+          if s['docs_mismatch']: failures.append('docs_mismatch')
+          if s['descriptor'].get('compatibility')!='2.3.14': failures.append('descriptor')
+          if s['stats']['en_keys']!=s['stats']['bg_keys']: failures.append('key_count')
+          if failures: sys.exit('Language audit failed: '+', '.join(failures))
+          print('PASS: full inventory, key parity, PHP lint, UTF-8, BOM, static HTML, shortcodes, square markers and printf, descriptor, legacy Q/A')
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: language-audit-v2.3.14
+          path: audit-output/report.json
