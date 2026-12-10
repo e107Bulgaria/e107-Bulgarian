@@ -1,0 +1,58 @@
+name: Publish Bulgarian v2.3.14
+on:
+  push:
+    branches: ['release/v2.3.14-packaging']
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 7ed7aee355990f51f08609607d3937a608721483
+      - name: Build and verify installation ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "7ed7aee355990f51f08609607d3937a608721483"
+          git archive --format=zip --output=e107-Bulgarian-v2.3.14.zip HEAD e107_docs e107_languages e107_plugins e107_themes
+          unzip -tq e107-Bulgarian-v2.3.14.zip
+          python3 - <<'PY'
+          import zipfile, xml.etree.ElementTree as ET
+          with zipfile.ZipFile('e107-Bulgarian-v2.3.14.zip') as z:
+              files=[n for n in z.namelist() if not n.endswith('/')]
+              assert len(files)==220, len(files)
+              assert all(n.split('/')[0] in ('e107_docs','e107_languages','e107_plugins','e107_themes') for n in files)
+              assert ET.fromstring(z.read('e107_languages/Bulgarian/Bulgarian.xml')).get('compatibility')=='2.3.14'
+              print('Verified', len(files), 'installation files')
+          PY
+          sha256sum e107-Bulgarian-v2.3.14.zip > e107-Bulgarian-v2.3.14.zip.sha256
+          cat e107-Bulgarian-v2.3.14.zip.sha256
+      - name: Publish tag and release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view v2.3.14 --repo e107Bulgaria/e107-Bulgarian >/dev/null 2>&1; then
+            echo 'Release already exists; refusing to overwrite.'
+            exit 1
+          fi
+          if git ls-remote --exit-code origin refs/tags/v2.3.14 >/dev/null; then
+            echo 'Tag already exists; refusing to overwrite.'
+            exit 1
+          fi
+          cat > /tmp/notes.md <<'EOF'
+          Български езиков пакет за e107 CMS v2.3.14.
+          
+          - 47 нови константи, 3 пропуснати от v2.3.13, 4 отпаднали премахнати.
+          - 6 744/6 744 активни езикови ключа, 196 PHP езикови/help файла и 21 legacy help документа.
+          - Автоматизираният одит на main е успешен: https://github.com/e107Bulgaria/e107-Bulgarian/actions/runs/48499536352
+          - Функционални тестове в работеща инсталация не са извършени.
+          
+          ## Инсталация
+          Направете резервно копие. Разархивирайте приложения инсталационен ZIP в основната директория на e107 v2.3.14, като запазите структурата на директориите. Пакетът съдържа и локализиран шаблон за Voux; прегледайте евентуални локални промени преди презапис. Активирайте Bulgarian от администрацията и изчистете кеша.
+          EOF
+          gh release create v2.3.14 e107-Bulgarian-v2.3.14.zip e107-Bulgarian-v2.3.14.zip.sha256 --repo e107Bulgaria/e107-Bulgarian --target 7ed7aee355990f51f08609607d3937a608721483 --title "e107 Bulgarian Language Pack v2.3.14" --notes-file /tmp/notes.md --latest
+          gh release view v2.3.14 --repo e107Bulgaria/e107-Bulgarian --json url,tagName,assets
