@@ -97,6 +97,27 @@ jobs:
                 'printf':C.Counter(re.findall(r'(?<!%)%(?:\d+\$)?[-+0# ]*\d*(?:\.\d+)?[bcdeEfFgGosuxX]',s)),
                 'html':C.Counter(x.lower() for x in re.findall(r'</?[A-Za-z][A-Za-z0-9:-]*(?=[\s/>])',s))
               }
+          # Reviewed against the consumers in the upstream v2.3.14 tag:
+          # these bracketed strings are link labels (str_replace on brackets)
+          # or literal display text (forum legend), not fixed shortcodes.
+          localized_labels={
+              'LANG_LAN_154':('[here]','[тук]'),
+              'PRFLAN_154a':('[here]','[тук]'),
+              'LAN_CONTACT_16':('[registered]','[регистриран]'),
+              'LAN_LOGIN_22':('[here]','[тук]'),
+              'LAN_MEMBERS_3':('[register]','[регистрирайте]'),
+              'LAN_SIGNUP_13':('[here]','[тук]'),
+              'CHATBOX_L3':('[here]','[тук]'),
+              'CHATBOX_L3b':('[here]','[тук]'),
+              'LAN_DL_NT_04':('[here]','[тук]'),
+              'LAN_FAQS_014':('[register]','[регистрирайте се]'),
+              'LAN_FORUM_1010':('[popular]','[популярна]'),
+              'GSLAN_52':('[preferences]','[настройките]'),
+              'LAN_ONLINE_TRACKING_MESSAGE':('[here]','[тук]'),
+          }
+          # These two values are concatenated or processed by str_replace,
+          # not sprintf; preserve exactly one literal percent sign.
+          literal_percent={'CORE_LAN13','LAN_PM_13'}
           stats=C.Counter(); issues=C.defaultdict(list); byfile=[]
           for p in php:
               E,O,B=scan(en,p),scan(old,p),scan(bg,p)
@@ -124,6 +145,19 @@ jobs:
                   elif not re.search(r'[\u0400-\u04ff]',b) and re.search(r'[A-Za-z]{3}',b):
                       issues['no_cyrillic'].append([p,k,b])
                   A,Z=sig(a),sig(b)
+                  if k in localized_labels:
+                      original,translated=localized_labels[k]
+                      if a.count(original)==1 and b.count(translated)==1 and original not in b:
+                          Z['square'][original]+=1
+                          issues['reviewed_localized_label'].append([p,k,original,translated])
+                      else:
+                          issues['reviewed_label_mismatch'].append([p,k,original,translated,a,b])
+                  if k in literal_percent:
+                      if a.count('%')==b.count('%')==1:
+                          A['printf'].clear(); Z['printf'].clear()
+                          issues['reviewed_literal_percent'].append([p,k])
+                      else:
+                          issues['literal_percent_mismatch'].append([p,k,a,b])
                   for kind in A:
                       if A[kind]!=Z[kind]:
                           issues['marker_'+kind].append([p,k,dict(A[kind]),dict(Z[kind]),a,b])
@@ -161,13 +195,13 @@ jobs:
           import json, sys
           s=json.load(open('audit-output/report.json'))['summary']; i=s['issues']
           expected_extra=['e107_languages/English/English.xml']
-          failures=[k for k in ('missing_new','missing_legacy','extra_removed','extra_legacy','duplicate_bg','lint','encoding','bom','empty','marker_brace','marker_html') if i.get(k,0)]
+          failures=[k for k in ('missing_new','missing_legacy','extra_removed','extra_legacy','duplicate_bg','lint','encoding','bom','empty','marker_brace','marker_html','marker_square','marker_printf','reviewed_label_mismatch','literal_percent_mismatch') if i.get(k,0)]
           if s['inventory']['missing'] or s['inventory']['extra']!=expected_extra: failures.append('inventory')
           if s['docs_mismatch']: failures.append('docs_mismatch')
           if s['descriptor'].get('compatibility')!='2.3.14': failures.append('descriptor')
           if s['stats']['en_keys']!=s['stats']['bg_keys']: failures.append('key_count')
           if failures: sys.exit('Language audit failed: '+', '.join(failures))
-          print('PASS: full inventory, key parity, PHP lint, UTF-8, BOM, static HTML and shortcodes, descriptor, legacy Q/A')
+          print('PASS: full inventory, key parity, PHP lint, UTF-8, BOM, static HTML, shortcodes, square markers and printf, descriptor, legacy Q/A')
           PY
       - uses: actions/upload-artifact@v4
         if: always()
