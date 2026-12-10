@@ -73,7 +73,7 @@ jobs:
           php=sorted(p for p in en if p.endswith('.php'))
           inputs=[d[p] for d in (en,old,bg) for p in php if p in d]
           data=json.loads(S.check_output(['php','-d','short_open_tag=1','/tmp/scan.php'],input=json.dumps(inputs).encode()))
-          def scan(d,p): return data.get(d.get(p,''),{})
+          def scan(d,p): return data.get(d.get(p,''),{}) or {}
           def val(parts):
               # Only static literal and concatenation expressions, never evaluate source code.
               if not parts or any(x[0]!='literal' if i%2==0 else x!=['symbol','.'] for i,x in enumerate(parts)): return None
