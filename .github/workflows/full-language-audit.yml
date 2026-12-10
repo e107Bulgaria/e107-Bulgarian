@@ -98,6 +98,7 @@ jobs:
           for p in php:
               E,O,B=scan(en,p),scan(old,p),scan(bg,p)
               stats['en_keys']+=len(E);stats['bg_keys']+=len(B);stats['previous_keys']+=len(O)
+              if not E: issues['no_define_files'].append([p, len(P.Path(en[p]).read_bytes()), len(P.Path(bg[p]).read_bytes()) if p in bg else 0])
               missing=sorted(E.keys()-B.keys());extra=sorted(B.keys()-E.keys())
               if missing or extra: byfile.append({'file':p,'missing':len(missing),'extra':len(extra)})
               for k in missing:
@@ -111,8 +112,9 @@ jobs:
               for k in sorted(E.keys()&B.keys()):
                   a=val(E[k][0][1]); b=val(B[k][0][1]); o=val(O[k][0][1]) if k in O else None
                   if a is None or b is None:
-                      issues['complex'].append([p,k]);continue
+                      issues['complex'].append([p,k,E[k][0][1],B[k][0][1]]);continue
                   if not b.strip() and a.strip():issues['empty'].append([p,k,a])
+                  if re.search(r'[A-Za-z]{4,}(?:\s+[A-Za-z]{3,}){2,}',b) and re.search(r'[\u0400-\u04ff]',b): issues['mixed_text_candidates'].append([p,k,b])
                   if o is not None and norm(o)!=norm(a):issues['changed_upstream'].append([p,k,o,a,b])
                   if norm(a)==norm(b) and re.search(r'[A-Za-z]{2}',a):
                       issues['identical'].append([p,k,a])
@@ -121,7 +123,7 @@ jobs:
                   A,Z=sig(a),sig(b)
                   for kind in A:
                       if A[kind]!=Z[kind]:
-                          issues['marker_'+kind].append([p,k,dict(A[kind]),dict(Z[kind])])
+                          issues['marker_'+kind].append([p,k,dict(A[kind]),dict(Z[kind]),a,b])
               # Check actual syntax, short tags enabled; also require UTF-8.
               if p in bg:
                   path=bg[p]
@@ -148,7 +150,7 @@ jobs:
           P.Path('audit-output/report.json').write_text(json.dumps({'summary':summary,'issues':issues,'docs':docs},ensure_ascii=False,indent=2))
           print('AUDIT_SUMMARY '+json.dumps(summary,ensure_ascii=False))
           for k,v in sorted(issues.items()):
-              limit=20 if k in ('identical','no_cyrillic') else 100
+              limit=200
               for item in v[:limit]:print('AUDIT_'+k+' '+json.dumps(item,ensure_ascii=False))
           PY
           python3 /tmp/audit.py
