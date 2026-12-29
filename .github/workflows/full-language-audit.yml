@@ -17,12 +17,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: e107inc/e107
-          ref: v2.3.14
+          ref: v2.3.15
           path: upstream
       - uses: actions/checkout@v4
         with:
           repository: e107inc/e107
-          ref: v2.3.13
+          ref: v2.3.14
           path: previous
       - name: Audit PHP constants and resources
         shell: bash
@@ -198,7 +198,7 @@ jobs:
           failures=[k for k in ('missing_new','missing_legacy','extra_removed','extra_legacy','duplicate_bg','lint','encoding','bom','empty','marker_brace','marker_html','marker_square','marker_printf','reviewed_label_mismatch','literal_percent_mismatch') if i.get(k,0)]
           if s['inventory']['missing'] or s['inventory']['extra']!=expected_extra: failures.append('inventory')
           if s['docs_mismatch']: failures.append('docs_mismatch')
-          if s['descriptor'].get('compatibility')!='2.3.14': failures.append('descriptor')
+          if s['descriptor'].get('compatibility')!='2.3.15': failures.append('descriptor')
           if s['stats']['en_keys']!=s['stats']['bg_keys']: failures.append('key_count')
           if failures: sys.exit('Language audit failed: '+', '.join(failures))
           print('PASS: full inventory, key parity, PHP lint, UTF-8, BOM, static HTML, shortcodes, square markers and printf, descriptor, legacy Q/A')
@@ -206,5 +206,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: language-audit-v2.3.14
+          name: language-audit-v2.3.15
           path: audit-output/report.json
