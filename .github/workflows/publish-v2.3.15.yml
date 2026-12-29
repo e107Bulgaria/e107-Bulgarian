@@ -1,0 +1,81 @@
+name: Publish Bulgarian v2.3.15
+on:
+  push:
+    branches: ['release/v2.3.15-packaging']
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: e5c6341e00e16d011657edcc3d4d065602dd85f5
+      - name: Build and verify installation ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "e5c6341e00e16d011657edcc3d4d065602dd85f5"
+          python3 - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
+          import hashlib, xml.etree.ElementTree as ET
+          roots = ('e107_docs', 'e107_languages', 'e107_plugins', 'e107_themes')
+          files = sorted(p for root in roots for p in Path(root).rglob('*') if p.is_file())
+          assert len(files) == 221
+          assert all(not p.is_symlink() for p in files)
+          assert ET.parse('e107_languages/Bulgarian/Bulgarian.xml').getroot().get('compatibility') == '2.3.15'
+          assert Path('e107_plugins/tinymce4/languages/Bulgarian_front.php').read_text().count('define(') == 6
+          name = 'e107-Bulgarian-v2.3.15.zip'
+          manifest = hashlib.sha256()
+          with ZipFile(name, 'w') as archive:
+              for p in files:
+                  data = p.read_bytes()
+                  manifest.update((hashlib.sha256(data).hexdigest() + '  ' + p.as_posix() + '\n').encode())
+                  info = ZipInfo(p.as_posix(), date_time=(2026, 12, 29, 0, 0, 0))
+                  info.external_attr = 0o100644 << 16
+                  archive.writestr(info, data, compress_type=ZIP_DEFLATED, compresslevel=9)
+          with ZipFile(name) as archive:
+              assert archive.testzip() is None
+              assert archive.namelist() == [p.as_posix() for p in files]
+              for p in files:
+                  assert archive.read(p.as_posix()) == p.read_bytes()
+          print(manifest.hexdigest())
+          assert manifest.hexdigest() == '046c800d03fecdcf4e7cc20bf1aa2ad9c037488caa7838e807266916e62e0c12'
+          PY
+          sha256sum e107-Bulgarian-v2.3.15.zip > e107-Bulgarian-v2.3.15.zip.sha256
+          cat e107-Bulgarian-v2.3.15.zip.sha256
+      - name: Publish tag and release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view v2.3.15 --repo e107Bulgaria/e107-Bulgarian >/dev/null 2>&1; then
+            echo 'Release already exists; refusing to overwrite.'
+            exit 1
+          fi
+          existing=$(git ls-remote origin refs/tags/v2.3.15)
+          if [[ -n "$existing" ]]; then
+            echo 'Tag already exists; refusing to overwrite.'
+            exit 1
+          fi
+          cat > /tmp/notes.md <<'EOF'
+          Български езиков пакет за **e107 CMS v2.3.15**.
+
+          ## Промени
+
+          - Добавени са 33 превода, включително шест съобщения на TinyMCE за запазване на съдържание.
+          - Обновени са пет текста и е премахнат отпадналият ключ `PRFLAN_207`.
+          - Обновена е помощта за блокиране по имейл и домейн и за наследяване на права между потребителски класове.
+
+          ## Проверки
+
+          [Автоматичната проверка](https://github.com/e107Bulgaria/e107-Bulgarian/actions/runs/52604064379) потвърди съвпадение на 6 776 ключа в 197 езикови и помощни PHP файла. Проверени са още XML описанието и структурата на 21 помощни документа. Пакетът не е тестван на работещ сайт.
+
+          ## Инсталиране
+
+          Направете резервно копие. Използвайте приложения файл `e107-Bulgarian-v2.3.15.zip` и проверете контролната му сума по файла `.sha256`. Прегледайте местните си промени, особено в шаблона за новини на Voux. Разархивирайте пакета в основната директория на e107 v2.3.15, като запазите структурата на папките. Изберете Bulgarian в администрацията и изчистете кеша.
+          EOF
+          gh release create v2.3.15 e107-Bulgarian-v2.3.15.zip e107-Bulgarian-v2.3.15.zip.sha256 --repo e107Bulgaria/e107-Bulgarian --target e5c6341e00e16d011657edcc3d4d065602dd85f5 --title "e107 Bulgarian Language Pack v2.3.15" --notes-file /tmp/notes.md --latest
+          gh release view v2.3.15 --repo e107Bulgaria/e107-Bulgarian --json url,tagName,assets
